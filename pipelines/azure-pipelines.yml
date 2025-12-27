@@ -1,0 +1,89 @@
+trigger:
+- main
+
+pool:
+  vmImage: 'windows-latest'
+  # We use Windows because the 'Azure File Copy' task runs smoothest on it.
+
+variables:
+  # 1. Your Service Connection (To talk to Azure)
+  azureServiceConnection: 'SC-Simeon-Azure'
+  
+  # 2. The EXACT name of the Storage Account you already created
+  # Go to Azure Portal -> Storage Accounts -> Copy the name (e.g., simeonqa4k92)
+  storageQA:   'simeonqa45jd'         
+  storageTest: 'simeontesting45jd'    
+  storageProd: 'simeonproduction45jd' 
+  
+  # 3. The container to upload to. 
+  # If this is a website, Azure creates a container named '$web'. 
+  # If it's just file storage, use a name like 'deployment'.
+  containerName: '$web'
+  
+  # 4. Where are the files? (Update 'my-website-files' to your actual folder name)
+  # If your files are directly in src, just remove '/my-website-files'
+  sourceFolderPath: '$(System.DefaultWorkingDirectory)/src/files'
+
+stages:
+  # ------------------------------------------------------------------------
+  # STAGE 1: BUILD (The "Zipping" Process)
+  # ------------------------------------------------------------------------
+  - stage: Build
+    displayName: 'Build & Zip Files'
+    jobs:
+      - job: BuildJob
+        steps:
+          # Step A: Archive (Zip) the files
+          - task: ArchiveFiles@2
+            displayName: 'Zip the files'
+            inputs:
+              rootFolderOrFile: '$(sourceFolderPath)'
+              includeRootFolder: false  # Don't put the folder inside the zip, just the files
+              archiveType: 'zip'
+              archiveFile: '$(Build.ArtifactStagingDirectory)/$(Build.BuildId).zip'
+              replaceExistingArchive: true
+
+          # Step B: Publish the Zip (Save it to Azure DevOps History)
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish Artifact'
+            inputs:
+              PathtoPublish: '$(Build.ArtifactStagingDirectory)'
+              ArtifactName: 'drop'
+              publishLocation: 'Container'
+
+  # ------------------------------------------------------------------------
+  # STAGE 2: DEPLOY (The Upload Process)
+  # ------------------------------------------------------------------------
+  - stage: Deploy
+    displayName: 'Deploy to Storage'
+    dependsOn: Build
+    condition: succeeded()
+    jobs:
+      - job: DeployJob
+        steps:
+          # Step A: Download the Zip file we just made
+          - task: DownloadBuildArtifacts@0
+            displayName: 'Download Artifact'
+            inputs:
+              buildType: 'current'
+              downloadType: 'single'
+              artifactName: 'drop'
+              downloadPath: '$(System.ArtifactsDirectory)'
+
+          # Step B: Unzip so we can upload
+          - task: ExtractFiles@1
+            displayName: 'Unzip files'
+            inputs:
+              archiveFilePatterns: '$(System.ArtifactsDirectory)/drop/*.zip'
+              destinationFolder: '$(System.ArtifactsDirectory)/unzipped'
+
+          # Step C: Upload the files to Azure Storage
+          - task: AzureFileCopy@5
+            displayName: 'Copy files to Azure Blob'
+            inputs:
+              SourcePath: '$(System.ArtifactsDirectory)/unzipped'
+              azureSubscription: '$(azureServiceConnection)'
+              Destination: 'AzureBlob'
+              storage: '$(simeonproduction45jd)'
+              ContainerName: '$(containerName)'
+              cleanTargetBeforeCopy: true # Warning: This deletes old files in the container!
